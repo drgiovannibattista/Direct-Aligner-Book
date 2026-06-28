@@ -10,15 +10,20 @@ import RealityKit
 
 struct ImmersiveView: View {
 
+    @State private var anchorManager = BookAnchorManager()
+
     var body: some View {
         RealityView { content in
-            // Add the initial RealityKit content
-            if let immersiveContentEntity = try? await Entity(named: "Immersive", in: .main) {
-                content.add(immersiveContentEntity)
-
-                // Put skybox here.  See example in World project available at
-                // https://developer.apple.com/
-            }
+            // Host the entity that the image-tracking manager populates with
+            // models as the book cover is recognised.
+            content.add(anchorManager.rootEntity)
+        }
+        .task {
+            // Start ARKit image tracking for as long as the immersive space is open.
+            await anchorManager.runSession()
+        }
+        .onDisappear {
+            anchorManager.stopSession()
         }
     }
 }

@@ -11,15 +11,23 @@ import RealityKit
 struct ContentView: View {
 
     var body: some View {
-        VStack {
-            Model3D(named: "Scene", bundle: .main)
-                .padding(.bottom, 50)
+        VStack(spacing: 24) {
+            Image(systemName: "book.closed")
+                .font(.system(size: 64))
+                .foregroundStyle(.tint)
 
-            Text("Hello, world!")
+            Text("Direct Aligner Book")
+                .font(.largeTitle.bold())
+
+            Text("Apri lo spazio immersivo e inquadra la copertina del libro: comparirà il modello 3D ancorato sopra di essa.")
+                .font(.title3)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 460)
 
             ToggleImmersiveSpaceButton()
         }
-        .padding()
+        .padding(40)
     }
 }
 
