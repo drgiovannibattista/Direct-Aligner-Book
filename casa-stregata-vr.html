@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Casa Stregata VR</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#05060a;color:#f3efff}
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0;overflow:hidden}
+body{background:radial-gradient(circle at 50% 20%,#171225 0,#05060a 65%)}
+#scene{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#overlay{position:fixed;inset:0;display:grid;place-items:center;padding:24px;background:linear-gradient(135deg,rgba(5,6,10,.92),rgba(15,8,25,.72));backdrop-filter:blur(12px);z-index:2;transition:opacity .35s}
+#overlay.hidden{opacity:0;pointer-events:none}
+.panel{width:min(560px,100%);padding:clamp(24px,5vw,48px);border:1px solid rgba(196,181,253,.25);border-radius:28px;background:linear-gradient(145deg,rgba(24,18,38,.96),rgba(8,10,18,.96));box-shadow:0 30px 100px rgba(0,0,0,.65),inset 0 1px rgba(255,255,255,.06)}
+.kicker{margin:0 0 12px;color:#a99bc7;font-size:12px;font-weight:800;letter-spacing:.24em;text-transform:uppercase}
+h1{margin:0;font-family:Georgia,serif;font-size:clamp(42px,8vw,72px);font-weight:500;line-height:.95;letter-spacing:-.04em}
+h1 span{display:block;color:#b8a2ff;text-shadow:0 0 32px rgba(157,116,255,.45)}
+.intro{margin:22px 0;color:#c9c2d8;line-height:1.65}
+.controls{display:grid;gap:10px;margin:22px 0;padding:16px 0;border-top:1px solid rgba(255,255,255,.09);border-bottom:1px solid rgba(255,255,255,.09);color:#aaa2ba;font-size:14px;line-height:1.5}
+.controls strong{color:#eee8ff}
+button{width:100%;margin-top:10px;padding:15px 18px;border:0;border-radius:14px;background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:white;font:inherit;font-weight:800;cursor:pointer;box-shadow:0 10px 30px rgba(109,40,217,.28);transition:transform .2s,filter .2s}
+button:hover:not(:disabled){transform:translateY(-2px);filter:brightness(1.12)}
+button.secondary{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);box-shadow:none}
+button:disabled{cursor:not-allowed;opacity:.55}
+#status{min-height:22px;margin:14px 0 0;color:#d8b4fe;font-size:14px;text-align:center}
+.note{margin:14px 0 0;color:#776f88;font-size:12px;line-height:1.5;text-align:center}
+#hud{position:fixed;left:18px;bottom:18px;z-index:1;padding:10px 14px;border:1px solid rgba(255,255,255,.12);border-radius:12px;background:rgba(5,6,10,.62);color:#b9b1c9;font-size:12px;backdrop-filter:blur(8px);transition:opacity .3s}
+#hud.hidden{opacity:0}
+noscript{position:fixed;inset:0;display:grid;place-items:center;padding:24px;background:#05060a;z-index:3}
+@media(max-width:520px){#overlay{padding:12px}.panel{border-radius:20px}.controls{font-size:13px}}
+</style>
+</head>
+<body>
+<canvas id="scene" aria-label="Casa stregata interattiva in realtà virtuale"></canvas>
+<div id="overlay">
+<section class="panel">
+<p class="kicker">Esperienza WebXR</p>
+<h1>Casa Stregata <span>VR</span></h1>
+<p class="intro">Attraversa il cancello, entra nella villa ed esplora i corridoi illuminati a fioca da candele, ritratti e fantasmi.</p>
+<div class="controls">
+<div><strong>Desktop:</strong> WASD o frecce per camminare, mouse per guardare, Shift per correre.</div>
+<div><strong>VR:</strong> stick sinistro per muoverti, stick destro per girare, trigger per un passo rapido.</div>
+<div><strong>Audio:</strong> premi M per disattivarlo o riattivarlo.</div>
+</div>
+<button id="enter">Esplora dal desktop</button>
+<button id="vr" class="secondary">Verifica del visore…</button>
+<p id="status" role="status"></p>
+<p class="note">La realtà virtuale richiede HTTPS o localhost e un browser compatibile con WebXR. Il file non usa risorse esterne.</p>
+</section>
+</div>
+<div id="hud" class="hidden">WASD · mouse · Shift · M audio</div>
+<noscript>Attiva JavaScript per visitare la Casa Stregata VR.</noscript>
+<script>
+(()=>{
+'use strict';
+const canvas=document.getElementById('scene');
+const overlay=document.getElementById('overlay');
+const enterButton=document.getElementById('enter');
+const vrButton=document.getElementById('vr');
+const statusBox=document.getElementById('status');
+const hud=document.getElementById('hud');
+const gl=canvas.getContext('webgl2',{antialias:true,alpha:false,xrCompatible:true});
+if(!gl){
+statusBox.textContent='WebGL2 non è disponibile in questo browser.';
+return;
+}
+const vertexSource=`#version 300 es
+layout(location=0) in vec3 aPosition;
+layout(location=1) in vec3 aNormal;
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProjection;
+uniform mat3 uNormal;
+out vec3 vNormal;
+out vec3 vWorld;
+void main(){
+vec4 world=uModel*vec4(aPosition,1.0);
+vWorld=world.xyz;
+vNormal=uNormal*aNormal;
+gl_Position=uProjection*uView*world;
+}`;
+const fragmentSource=`#version 300 es
+precision highp float;
+in vec3 vNormal;
+in vec3 vWorld;
+uniform vec3 uColor;
+uniform float uEmissive;
+uniform float uAlpha;
+uniform vec3 uCamera;
+uniform vec3 uFogColor;
+uniform float uFogNear;
+uniform float uFogFar;
+uniform vec3 uLightPos[4];
+uniform vec3 uLightColor[4];
+uniform float uLightRange[4];
+out vec4 outColor;
+void main(){
+vec3 n=normalize(vNormal);
+vec3 illumination=vec3(0.15,0.17,0.23)+vec3(0.07,0.09,0.14)*max(n.y,0.0);
+for(int i=0;i<4;i++){
+vec3 delta=uLightPos[i]-vWorld;
+float d=length(delta);
+vec3 direction=delta/max(d,0.001);
+float attenuation=clamp(1.0-d/max(uLightRange[i],0.001),0.0,1.0);
+attenuation*=attenuation;
+float diffuse=max(dot(n,direction),0.0);
+illumination+=uLightColor[i]*attenuation*(0.35+0.65*diffuse);
+}
+vec3 color=uColor*(illumination+uEmissive);
+float fogFactor=smoothstep(uFogNear,uFogFar,distance(vWorld,uCamera));
+color=mix(color,uFogColor,fogFactor);
+outColor=vec4(color,uAlpha);
+}`;
+function compileShader(type,source){
+const shader=gl.createShader(type);
+gl.shaderSource(shader,source);
+gl.compileShader(shader);
+if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader));
+return shader;
+}
+const program=gl.createProgram();
+gl.attachShader(program,compileShader(gl.VERTEX_SHADER,vertexSource));
+gl.attachShader(program,compileShader(gl.FRAGMENT_SHADER,fragmentSource));
+gl.linkProgram(program);
+if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
+const uniforms={};
+for(const name of ['uModel','uView','uProjection','uNormal','uColor','uEmissive','uAlpha','uCamera','uFogColor','uFogNear','uFogFar','uLightPos','uLightColor','uLightRange'])uniforms[name]=gl.getUniformLocation(program,name);
+const M4={
+identity(){return new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);},
+multiply(a,b){
+const out=new Float32Array(16);
+for(let c=0;c<4;c++)for(let r=0;r<4;r++)out[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];
+return out;
+},
+translation(x,y,z){const m=this.identity();m[12]=x;m[13]=y;m[14]=z;return m;},
+scaling(x,y,z){const m=this.identity();m[0]=x;m[5]=y;m[10]=z;return m;},
+rotationX(a){const c=Math.cos(a),s=Math.sin(a);return new Float32Array([1,0,0,0,0,c,s,0,0,-s,c,0,0,0,0,1]);},
+rotationY(a){const c=Math.cos(a),s=Math.sin(a);return new Float32Array([c,0,-s,0,0,1,0,0,s,0,c,0,0,0,0,1]);},
+rotationZ(a){const c=Math.cos(a),s=Math.sin(a);return new Float32Array([c,s,0,0,-s,c,0,0,0,0,1,0,0,0,0,1]);},
+perspective(fov,aspect,near,far){const f=1/Math.tan(fov/2),nf=1/(near-far);return new Float32Array([f/aspect,0,0,0,0,f,0,0,0,0,(far+near)*nf,-1,0,0,2*far*near*nf,0]);}
+};
+function compose(x,y,z,sx,sy,sz,ry=0,rz=0){
+let m=M4.translation(x,y,z);
+if(ry)m=M4.multiply(m,M4.rotationY(ry));
+if(rz)m=M4.multiply(m,M4.rotationZ(rz));
+return M4.multiply(m,M4.scaling(sx,sy,sz));
+}
+function normalMatrix(m){return new Float32Array([m[0],m[1],m[2],m[4],m[5],m[6],m[8],m[9],m[10]]);}
+function makeGeometry(data){
+const vao=gl.createVertexArray();
+gl.bindVertexArray(vao);
+const positionBuffer=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,positionBuffer);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data.positions),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+const normalBuffer=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,normalBuffer);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data.normals),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(1);
+gl.vertexAttribPointer(1,3,gl.FLOAT,false,0,0);
+const indexBuffer=gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indexBuffer);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(data.indices),gl.STATIC_DRAW);
+gl.bindVertexArray(null);
+return{vao,count:data.indices.length};
+}
+function cubeData(){
+const faces=[
+{n:[1,0,0],v:[[.5,-.5,.5],[.5,.5,.5],[.5,.5,-.5],[.5,-.5,-.5]]},
+{n:[-1,0,0],v:[[-.5,-.5,-.5],[-.5,.5,-.5],[-.5,.5,.5],[-.5,-.5,.5]]},
+{n:[0,1,0],v:[[-.5,.5,.5],[.5,.5,.5],[.5,.5,-.5],[-.5,.5,-.5]]},
+{n:[0,-1,0],v:[[-.5,-.5,-.5],[.5,-.5,-.5],[.5,-.5,.5],[-.5,-.5,.5]]},
+{n:[0,0,1],v:[[-.5,-.5,.5],[.5,-.5,.5],[.5,.5,.5],[-.5,.5,.5]]},
+{n:[0,0,-1],v:[[.5,-.5,-.5],[-.5,-.5,-.5],[-.5,.5,-.5],[.5,.5,-.5]]}
+];
+const positions=[],normals=[],indices=[];
+faces.forEach((face,f)=>{
+for(const v of face.v){positions.push(...v);normals.push(...face.n);}
+const i=f*4;
+indices.push(i,i+1,i+2,i,i+2,i+3);
+});
+return{positions,normals,indices};
+}
+function sphereData(segments,rings){
+const positions=[],normals=[],indices=[];
+for(let y=0;y<=rings;y++){
+const theta=y/rings*Math.PI;
+for(let x=0;x<=segments;x++){
+const phi=x/segments*Math.PI*2;
+const nx=Math.sin(theta)*Math.cos(phi),ny=Math.cos(theta),nz=Math.sin(theta)*Math.sin(phi);
+positions.push(nx,ny,nz);
+normals.push(nx,ny,nz);
+}
+}
+for(let y=0;y<rings;y++)for(let x=0;x<segments;x++){
+const a=y*(segments+1)+x,b=a+segments+1;
+indices.push(a,b,a+1,b,b+1,a+1);
+}
+return{positions,normals,indices};
+}
+function cylinderData(top,bottom,segments){
+const positions=[],normals=[],indices=[];
+for(let i=0;i<=segments;i++){
+const a=i/segments*Math.PI*2,c=Math.cos(a),s=Math.sin(a);
+positions.push(bottom*c,-.5,bottom*s,top*c,.5,top*s);
+const nx=c,ny=bottom-top,nz=s,len=Math.hypot(nx,ny,nz)||1;
+normals.push(nx/len,ny/len,nz/len,nx/len,ny/len,nz/len);
+}
+for(let i=0;i<segments;i++){
+const a=i*2,b=a+1,c=a+2,d=a+3;
+indices.push(a,c,b,b,c,d);
+}
+if(top>0){
+const center=positions.length/3;
+positions.push(0,.5,0);normals.push(0,1,0);
+const ring=positions.length/3;
+for(let i=0;i<=segments;i++){const a=i/segments*Math.PI*2;positions.push(top*Math.cos(a),.5,top*Math.sin(a));normals.push(0,1,0);}
+for(let i=0;i<segments;i++)indices.push(center,ring+i,ring+i+1);
+}
+if(bottom>0){
+const center=positions.length/3;
+positions.push(0,-.5,0);normals.push(0,-1,0);
+const ring=positions.length/3;
+for(let i=0;i<=segments;i++){const a=i/segments*Math.PI*2;positions.push(bottom*Math.cos(a),-.5,bottom*Math.sin(a));normals.push(0,-1,0);}
+for(let i=0;i<segments;i++)indices.push(center,ring+i+1,ring+i);
+}
+return{positions,normals,indices};
+}
+const geometries={cube:makeGeometry(cubeData()),sphere:makeGeometry(sphereData(16,10)),cylinder:makeGeometry(cylinderData(1,1,16)),cone:makeGeometry(cylinderData(0,1,16))};
+const drawList=[];
+const colliders=[];
+const flames=[];
+const dust=[];
+const ghostParts=[];
+const C={
+wall:[.29,.25,.31],inner:[.23,.27,.27],ceiling:[.12,.11,.15],floor:[.16,.12,.12],runner:[.25,.06,.09],wood:[.24,.13,.08],woodDark:[.11,.065,.045],mattress:[.42,.39,.34],pillow:[.55,.51,.43],blanket:[.22,.08,.12],metal:[.18,.2,.23],wax:[.72,.65,.48],stone:[.22,.24,.25],leaves:[.035,.09,.065],trunk:[.09,.055,.035],path:[.19,.2,.21]
+};
+function addCollider(x,z,sx,sz,ry=0){
+const c=Math.abs(Math.cos(ry)),s=Math.abs(Math.sin(ry));
+const ex=(sx*c+sz*s)/2,ez=(sx*s+sz*c)/2;
+colliders.push({minX:x-ex,maxX:x+ex,minZ:z-ez,maxZ:z+ez});
+}
+function addMesh(geometry,model,color,options={}){
+const item={geometry,model,color,emissive:options.emissive||0,alpha:options.alpha===undefined?1:options.alpha,transparent:!!options.transparent};
+drawList.push(item);
+return item;
+}
+function box(x,y,z,sx,sy,sz,color,options={}){
+const item=addMesh(geometries.cube,compose(x,y,z,sx,sy,sz,options.ry||0,options.rz||0),color,options);
+if(options.solid)addCollider(x,z,sx,sz,options.ry||0);
+return item;
+}
+function sphere(x,y,z,sx,sy,sz,color,options={}){return addMesh(geometries.sphere,compose(x,y,z,sx,sy,sz,options.ry||0,options.rz||0),color,options);}
+function cylinder(x,y,z,sx,sy,sz,color,options={}){return addMesh(geometries.cylinder,compose(x,y,z,sx,sy,sz,options.ry||0,options.rz||0),color,options);}
+function cone(x,y,z,sx,sy,sz,color,options={}){return addMesh(geometries.cone,compose(x,y,z,sx,sy,sz,options.ry||0,options.rz||0),color,options);}
+function candle(x,y,z){
+box(x-.22,y-.08,z,.5,.1,.5,C.woodDark);
+cylinder(x,y+.25,z,.09,.5,.09,C.wax);
+const flame=sphere(x,y+.62,z,.07,.14,.07,[1,.45,.08],{emissive:1.5});
+flames.push({item:flame,x,y:y+.62,z,phase:flames.length*1.7});
+}
+function portrait(x,y,z){
+box(x,y,z,.12,1.25,.95,C.woodDark);
+const direction=x<0?1:-1;
+box(x+direction*.07,y,z,.04,.95,.65,[.12,.16,.18]);
+sphere(x+direction*.1,y+.15,z-.18,.035,.045,.035,[.85,.72,.42],{emissive:.5});
+sphere(x+direction*.1,y+.15,z+.18,.035,.045,.035,[.85,.72,.42],{emissive:.5});
+box(x+direction*.1,y-.25,z,.03,.08,.42,[.08,.05,.07]);
+}
+box(0,-.18,0,80,.2,80,[.035,.05,.045]);
+box(0,-.04,-6,12,.16,24,C.floor);
+box(0,4.08,-6,12,.16,24,C.ceiling);
+box(0,.07,-6,1.8,.04,23,C.runner);
+box(-6,2,-6,.3,4,24,C.wall,{solid:true});
+box(6,2,-6,.3,4,24,C.wall,{solid:true});
+box(0,2,-18,12,4,.3,C.wall,{solid:true});
+box(-3.5,2,6,5,4,.3,C.wall,{solid:true});
+box(3.5,2,6,5,4,.3,C.wall,{solid:true});
+box(0,3.3,6,2,1.4,.3,C.wall);
+box(-2,2,4.5,.25,4,3,C.inner,{solid:true});
+box(-2,2,-3.5,.25,4,9,C.inner,{solid:true});
+box(-2,2,-14,.25,4,8,C.inner,{solid:true});
+box(2,2,1,.25,4,10,C.inner,{solid:true});
+box(2,2,-12,.25,4,12,C.inner,{solid:true});
+for(let z=4;z>=-16;z-=4)box(0,3.75,z,12,.25,.25,C.woodDark);
+box(-3,5,-6,6.8,.25,26,[.12,.08,.12],{rz:.46});
+box(3,5,-6,6.8,.25,26,[.12,.08,.12],{rz:-.46});
+box(3.8,5.8,-10,1,3,1,C.stone);
+box(-1.1,1.4,6.18,.2,2.8,.22,C.woodDark);
+box(1.1,1.4,6.18,.2,2.8,.22,C.woodDark);
+box(0,2.75,6.18,2.4,.2,.22,C.woodDark);
+for(const x of [-3.5,3.5]){
+box(x,2.2,6.17,1.55,1.75,.08,C.woodDark);
+box(x,2.2,6.23,1.25,1.45,.04,[.32,.18,.48],{emissive:.65});
+box(x,2.2,6.26,.08,1.45,.03,C.woodDark);
+box(x,2.2,6.26,1.25,.08,.03,C.woodDark);
+}
+for(const x of [-6.17,6.17])for(const z of [-2,-12]){
+box(x,2.2,z,.08,1.6,1.3,C.woodDark);
+box(x+(x<0?-.05:.05),2.2,z,.04,1.3,1,[.2,.32,.38],{emissive:.35});
+}
+box(0,3.05,7.2,4,.2,2.5,C.woodDark);
+box(-1.5,1.5,7.2,.22,3,.22,C.woodDark);
+box(1.5,1.5,7.2,.22,3,.22,C.woodDark);
+box(0,.02,7.1,2.4,.12,1.2,C.stone);
+box(0,-.08,8.2,2.8,.12,1,C.stone);
+for(let z=9;z<=13;z+=1.3)box(0,-.06,z,2,.08,1,C.path);
+box(-4,.35,3.5,2.4,.5,3.2,C.woodDark,{solid:true});
+box(-4,.65,3.5,2.2,.25,3,C.mattress);
+box(-4,.82,2.3,1.8,.18,.7,C.pillow);
+box(-4,.82,4.1,2.2,.12,1.4,C.blanket);
+box(-5.25,.45,5.25,.8,.9,.8,C.woodDark,{solid:true});
+candle(-5.25,.95,5.25);
+box(-4,.85,-3.5,2.2,.18,1.6,C.wood,{solid:true});
+for(const x of [-4.9,-3.1])for(const z of [-4.1,-2.9])box(x,.42,z,.14,.84,.14,C.woodDark);
+box(-4,.45,-1.8,1.1,.18,1.1,C.woodDark,{solid:true});
+box(-4,.95,-1.35,1.1,1,.18,C.woodDark);
+for(const x of [-4.4,-3.6])box(x,.22,-1.8,.12,.44,.12,C.woodDark);
+box(-5.55,1.5,-14,.7,3,3.5,C.woodDark,{solid:true});
+for(let level=0;level<3;level++)for(let i=0;i<7;i++)box(-5.14,.55+level*.85,-15.3+i*.42,.18,.55,.28,[[.3,.08,.1],[.08,.22,.25],[.32,.24,.08]][i%3]);
+box(4,.85,-12,2.4,.18,3,C.wood,{solid:true});
+for(const x of [3,5])for(const z of [-13.2,-10.8])box(x,.42,z,.16,.84,.16,C.woodDark);
+for(const x of [2.75,5.25]){
+box(x,.45,-12,1,.18,1.2,C.woodDark,{solid:true});
+box(x+(x<4?.45:-.45),.95,-12,.18,1,1.2,C.woodDark);
+}
+candle(4,1,-12);
+box(4,.5,2,1.5,1,1.5,[.18,.1,.16],{solid:true});
+box(4,1.25,1.4,1.5,1.2,.25,[.18,.1,.16]);
+box(5.82,2.1,2,.08,2.2,1.5,C.woodDark);
+box(5.76,2.1,2,.04,1.9,1.2,[.25,.35,.42],{emissive:.25});
+candle(-1.65,1.8,2);
+candle(1.65,1.8,-8);
+portrait(-1.82,2.25,.2);
+portrait(-1.82,2.25,-12);
+portrait(1.82,2.25,-2);
+portrait(1.82,2.25,-15);
+const trees=[[-9,4],[9,2],[-10,-8],[10,-10],[-8,-22],[8,-22],[-14,12],[14,10],[-15,-4],[15,-18]];
+for(const [x,z] of trees){
+cylinder(x,1.2,z,.25,2.4,.25,C.trunk);
+cone(x,3.1,z,1.8,3.4,1.8,C.leaves);
+cone(x,4.7,z,1.3,2.8,1.3,C.leaves);
+}
+for(const [x,z,ry] of [[-8,10,.2],[8,11,-.25],[-10,16,.1],[10,17,-.15],[-12,-2,.3]])box(x,.65,z,1.1,1.3,.25,C.stone,{ry});
+for(let x=-12;x<=12;x+=2){
+if(Math.abs(x)<2)continue;
+box(x,.65,14,.16,1.3,.16,C.woodDark);
+}
+box(-7,.75,14,10,.12,.12,C.woodDark);
+box(7,.75,14,10,.12,.12,C.woodDark);
+sphere(-12,14,-28,1.8,1.8,1.8,[.75,.78,.68],{emissive:.9});
+let seed=42;
+function random(){seed=(seed*16807)%2147483647;return(seed-1)/2147483646;}
+for(let i=0;i<48;i++)box((random()-.5)*60,7+random()*16,-20-random()*25,.06,.06,.06,[.65,.7,1],{emissive:.8});
+const lights=[
+{position:[-1.4,2.6,2],color:[1,.35,.08],base:[1,.35,.08],range:10},
+{position:[-4,2.2,-12],color:[.35,.8,.5],base:[.35,.8,.5],range:9},
+{position:[4,2.2,-3],color:[.8,.25,.55],base:[.8,.25,.55],range:9},
+{position:[0,2,-5],color:[.45,.2,1],base:[.45,.2,1],range:7}
+];
+function ghostPart(geometry,offset,scale,color,alpha,emissive=0,rz=0){
+const item=addMesh(geometry,M4.identity(),color,{transparent:true,alpha,emissive});
+ghostParts.push({item,offset,scale,rz});
+}
+ghostPart(geometries.sphere,[0,0,0],[.45,.65,.35],[.55,.7,1],.28,.45);
+ghostPart(geometries.sphere,[0,.65,0],[.32,.32,.3],[.62,.75,1],.34,.5);
+ghostPart(geometries.cone,[0,-.75,0],[.35,.8,.35],[.5,.6,1],.22,.35,Math.PI);
+ghostPart(geometries.sphere,[-.12,.72,.28],[.045,.06,.03],[.01,.005,.03],.9);
+ghostPart(geometries.sphere,[.12,.72,.28],[.045,.06,.03],[.01,.005,.03],.9);
+ghostPart(geometries.sphere,[0,.5,.3],[.12,.04,.03],[.01,.005,.03],.9);
+for(let i=0;i<28;i++){
+const x=(random()-.5)*10,z=6-random()*23,y=.5+random()*3;
+const item=box(x,y,z,.025,.025,.025,[.55,.6,.75],{emissive:.45,transparent:true,alpha:.42});
+dust.push({item,x,y,z,phase:random()*Math.PI*2});
+}
+const player={x:0,z:12,yaw:0};
+let pitch=0;
+let started=false;
+let dragging=false;
+let lastMouseX=0;
+let lastMouseY=0;
+let snapReady=true;
+let xrSession=null;
+let xrRefSpace=null;
+let activeFrame=null;
+const keys=new Set();
+function clamp(value,min,max){return Math.max(min,Math.min(max,value));}
+function collides(x,z){
+const radius=.32;
+for(const c of colliders)if(x>c.minX-radius&&x<c.maxX+radius&&z>c.minZ-radius&&z<c.maxZ+radius)return true;
+return false;
+}
+function movePlayer(dx,dz){
+const x=clamp(player.x+dx,-28,28);
+if(!collides(x,player.z))player.x=x;
+const z=clamp(player.z+dz,-28,28);
+if(!collides(player.x,z))player.z=z;
+}
+function updateMovement(dt){
+if(!started)return;
+let forward=0,strafe=0;
+if(keys.has('KeyW')||keys.has('ArrowUp'))forward+=1;
+if(keys.has('KeyS')||keys.has('ArrowDown'))forward-=1;
+if(keys.has('KeyD')||keys.has('ArrowRight'))strafe+=1;
+if(keys.has('KeyA')||keys.has('ArrowLeft'))strafe-=1;
+if(!forward&&!strafe)return;
+const length=Math.hypot(forward,strafe);
+forward/=length;strafe/=length;
+const speed=(keys.has('ShiftLeft')||keys.has('ShiftRight')?4.2:2.2)*dt;
+const fx=-Math.sin(player.yaw),fz=-Math.cos(player.yaw),rx=Math.cos(player.yaw),rz=-Math.sin(player.yaw);
+movePlayer((fx*forward+rx*strafe)*speed,(fz*forward+rz*strafe)*speed);
+}
+function updateXRInput(dt){
+if(!xrSession)return;
+for(let i=0;i<xrSession.inputSources.length;i++){
+const source=xrSession.inputSources[i],gamepad=source.gamepad;
+if(!gamepad)continue;
+const axes=gamepad.axes;
+const x=axes.length>=4?axes[2]:axes[0]||0;
+const y=axes.length>=4?axes[3]:axes[1]||0;
+if(source.handedness==='left'&&(Math.abs(x)>.15||Math.abs(y)>.15)){
+const forward=-y,side=x,speed=2.2*dt;
+const fx=-Math.sin(player.yaw),fz=-Math.cos(player.yaw),rx=Math.cos(player.yaw),rz=-Math.sin(player.yaw);
+movePlayer((fx*forward+rx*side)*speed,(fz*forward+rz*side)*speed);
+}
+if(source.handedness==='right'){
+if(Math.abs(x)>.7&&snapReady){player.yaw-=Math.sign(x)*Math.PI/4;snapReady=false;}
+if(Math.abs(x)<.3)snapReady=true;
+}
+}
+}
+function updateScene(t){
+for(const flame of flames){
+const flicker=.88+.12*Math.sin(t*9+flame.phase)+.05*Math.sin(t*17+flame.phase);
+flame.item.model=compose(flame.x,flame.y+Math.sin(t*5+flame.phase)*.025,flame.z,.07*flicker,.14*flicker,.07*flicker);
+}
+for(let i=0;i<3;i++){
+const light=lights[i],flicker=.84+.16*Math.sin(t*(5+i*1.7)+i*2);
+light.color[0]=light.base[0]*flicker;
+light.color[1]=light.base[1]*flicker;
+light.color[2]=light.base[2]*flicker;
+}
+const gx=Math.sin(t*.35)*1.1,gz=-5+Math.sin(t*.22)*4,gy=1.45+Math.sin(t*1.3)*.18;
+for(const part of ghostParts){
+const [ox,oy,oz]=part.offset,[sx,sy,sz]=part.scale;
+part.item.model=compose(gx+ox,gy+oy,gz+oz,sx,sy,sz,0,part.rz);
+}
+lights[3].position[0]=gx;
+lights[3].position[1]=gy+.3;
+lights[3].position[2]=gz;
+for(const mote of dust){
+const x=mote.x+Math.sin(t*.25+mote.phase)*.25,y=mote.y+Math.sin(t*.4+mote.phase)*.35;
+mote.item.model=compose(x,y,mote.z,.025,.025,.025);
+}
+}
+function drawItem(item,view,projection,cameraPosition){
+gl.uniformMatrix4fv(uniforms.uModel,false,item.model);
+gl.uniformMatrix4fv(uniforms.uView,false,view);
+gl.uniformMatrix4fv(uniforms.uProjection,false,projection);
+gl.uniformMatrix3fv(uniforms.uNormal,false,normalMatrix(item.model));
+gl.uniform3fv(uniforms.uColor,item.color);
+gl.uniform1f(uniforms.uEmissive,item.emissive);
+gl.uniform1f(uniforms.uAlpha,item.alpha);
+gl.uniform3fv(uniforms.uCamera,cameraPosition);
+gl.bindVertexArray(item.geometry.vao);
+gl.drawElements(gl.TRIANGLES,item.geometry.count,gl.UNSIGNED_SHORT,0);
+}
+function drawControllers(view,projection,cameraPosition){
+for(let i=0;i<xrSession.inputSources.length;i++){
+const source=xrSession.inputSources[i],space=source.gripSpace||source.targetRaySpace;
+if(!space)continue;
+const pose=activeFrame.getPose(space,xrRefSpace);
+if(!pose)continue;
+const world=M4.multiply(playerMatrix(),pose.transform.matrix);
+drawItem({geometry:geometries.cube,model:M4.multiply(world,compose(0,0,0,.08,.08,.18)),color:[.35,.3,.42],emissive:.35,alpha:1},view,projection,cameraPosition);
+drawItem({geometry:geometries.cube,model:M4.multiply(world,compose(0,0,-1,.008,.008,2)),color:[1,.15,.25],emissive:1.2,alpha:1},view,projection,cameraPosition);
+}
+}
+function playerMatrix(){return M4.multiply(M4.translation(player.x,0,player.z),M4.rotationY(player.yaw));}
+function playerInverseMatrix(){return M4.multiply(M4.rotationY(-player.yaw),M4.translation(-player.x,0,-player.z));}
+function desktopView(){return M4.multiply(M4.rotationX(-pitch),M4.multiply(M4.rotationY(-player.yaw),M4.translation(-player.x,-1.6,-player.z)));}
+function renderScene(view,projection,cameraPosition){
+gl.useProgram(program);
+gl.uniform3fv(uniforms.uFogColor,[.015,.02,.035]);
+gl.uniform1f(uniforms.uFogNear,7);
+gl.uniform1f(uniforms.uFogFar,42);
+const positions=new Float32Array(12),colors=new Float32Array(12),ranges=new Float32Array(4);
+lights.forEach((light,i)=>{positions.set(light.position,i*3);colors.set(light.color,i*3);ranges[i]=light.range;});
+gl.uniform3fv(uniforms.uLightPos,positions);
+gl.uniform3fv(uniforms.uLightColor,colors);
+gl.uniform1fv(uniforms.uLightRange,ranges);
+gl.disable(gl.BLEND);
+gl.depthMask(true);
+for(const item of drawList)if(!item.transparent)drawItem(item,view,projection,cameraPosition);
+if(xrSession&&activeFrame)drawControllers(view,projection,cameraPosition);
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+gl.depthMask(false);
+for(const item of drawList)if(item.transparent)drawItem(item,view,projection,cameraPosition);
+gl.depthMask(true);
+gl.disable(gl.BLEND);
+}
+function resize(){
+const ratio=Math.min(window.devicePixelRatio||1,2),width=Math.floor(canvas.clientWidth*ratio),height=Math.floor(canvas.clientHeight*ratio);
+if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
+}
+let lastDesktopTime=performance.now();
+function desktopFrame(now){
+const dt=Math.min((now-lastDesktopTime)/1000,.05);
+lastDesktopTime=now;
+if(!xrSession){
+updateMovement(dt);
+updateScene(now/1000);
+resize();
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+gl.viewport(0,0,canvas.width,canvas.height);
+gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+const aspect=canvas.width/Math.max(canvas.height,1);
+renderScene(desktopView(),M4.perspective(Math.PI/3,aspect,.05,100),[player.x,1.6,player.z]);
+}
+requestAnimationFrame(desktopFrame);
+}
+async function enterVR(){
+if(!navigator.xr)throw new Error('WebXR non è disponibile in questo browser.');
+const supported=await navigator.xr.isSessionSupported('immersive-vr');
+if(!supported)throw new Error('Nessun visore immersive VR è disponibile.');
+vrButton.disabled=true;
+statusBox.textContent='Avvio della sessione VR…';
+const session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});
+try{
+if(gl.makeXRCompatible)await gl.makeXRCompatible();
+const layer=new XRWebGLLayer(session,gl,{alpha:false,depth:true});
+await session.updateRenderState({baseLayer:layer});
+try{
+xrRefSpace=await session.requestReferenceSpace('local-floor');
+}catch{
+xrRefSpace=await session.requestReferenceSpace('local');
+}
+xrSession=session;
+}catch(error){
+await session.end().catch(()=>{});
+throw error;
+}
+started=true;
+overlay.classList.add('hidden');
+hud.classList.remove('hidden');
+startAudio();
+session.addEventListener('end',()=>{
+xrSession=null;
+xrRefSpace=null;
+activeFrame=null;
+vrButton.disabled=false;
+vrButton.textContent='Entra in VR';
+enterButton.textContent='Torna alla casa';
+overlay.classList.remove('hidden');
+statusBox.textContent='Sessione VR terminata. Puoi continuare dal desktop.';
+lastDesktopTime=performance.now();
+});
+session.addEventListener('selectstart',()=>{
+const fx=-Math.sin(player.yaw),fz=-Math.cos(player.yaw);
+movePlayer(fx*1.2,fz*1.2);
+});
+let previousTime=0;
+session.requestAnimationFrame(function xrFrame(time,frame){
+if(xrSession!==session)return;
+const dt=previousTime?Math.min((time-previousTime)/1000,.05):.016;
+previousTime=time;
+activeFrame=frame;
+updateMovement(dt);
+updateXRInput(dt);
+updateScene(time/1000);
+const pose=frame.getViewerPose(xrRefSpace);
+if(pose){
+const baseLayer=session.renderState.baseLayer;
+gl.bindFramebuffer(gl.FRAMEBUFFER,baseLayer.framebuffer);
+gl.viewport(0,0,baseLayer.framebuffer.width,baseLayer.framebuffer.height);
+gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+const playerInverse=playerInverseMatrix(),playerWorld=playerMatrix();
+for(const view of pose.views){
+const viewport=baseLayer.getViewport(view);
+if(!viewport)continue;
+gl.viewport(viewport.x,viewport.y,viewport.width,viewport.height);
+const viewMatrix=M4.multiply(view.transform.inverse.matrix,playerInverse);
+const world=M4.multiply(playerWorld,view.transform.matrix);
+renderScene(viewMatrix,view.projectionMatrix,[world[12],world[13],world[14]]);
+}
+}
+activeFrame=null;
+session.requestAnimationFrame(xrFrame);
+});
+}
+let audioContext=null;
+let masterGain=null;
+let muted=false;
+function startAudio(){
+const AudioContextClass=window.AudioContext||window.webkitAudioContext;
+if(!AudioContextClass)return;
+if(!audioContext){
+audioContext=new AudioContextClass();
+masterGain=audioContext.createGain();
+masterGain.gain.value=.18;
+masterGain.connect(audioContext.destination);
+const filter=audioContext.createBiquadFilter();
+filter.type='lowpass';
+filter.frequency.value=260;
+filter.connect(masterGain);
+[55,82.41].forEach((frequency,index)=>{
+const oscillator=audioContext.createOscillator(),gain=audioContext.createGain();
+oscillator.type=index?'triangle':'sine';
+oscillator.frequency.value=frequency;
+gain.gain.value=index ? 0.08 : 0.12;
+oscillator.connect(gain);
+gain.connect(filter);
+oscillator.start();
+});
+const lfo=audioContext.createOscillator(),lfoGain=audioContext.createGain();
+lfo.frequency.value=.13;
+lfoGain.gain.value=90;
+lfo.connect(lfoGain);
+lfoGain.connect(filter.frequency);
+lfo.start();
+}
+audioContext.resume();
+}
+function creak(){
+if(!audioContext||muted||audioContext.state!=='running')return;
+const now=audioContext.currentTime,oscillator=audioContext.createOscillator(),gain=audioContext.createGain();
+oscillator.type='sawtooth';
+oscillator.frequency.setValueAtTime(110+Math.random()*90,now);
+oscillator.frequency.exponentialRampToValueAtTime(42,now+1.8);
+gain.gain.setValueAtTime(.0001,now);
+gain.gain.exponentialRampToValueAtTime(.055,now+.12);
+gain.gain.exponentialRampToValueAtTime(.0001,now+2);
+oscillator.connect(gain);
+gain.connect(masterGain);
+oscillator.start(now);
+oscillator.stop(now+2.1);
+}
+setInterval(creak,11000);
+enterButton.addEventListener('click',()=>{
+started=true;
+overlay.classList.add('hidden');
+hud.classList.remove('hidden');
+startAudio();
+if(!xrSession&&canvas.requestPointerLock){
+const request=canvas.requestPointerLock();
+if(request&&request.catch)request.catch(()=>{});
+}
+});
+vrButton.addEventListener('click',()=>{
+startAudio();
+enterVR().catch(error=>{
+vrButton.disabled=false;
+overlay.classList.remove('hidden');
+statusBox.textContent=error.message;
+});
+});
+canvas.addEventListener('pointerdown',event=>{
+dragging=true;
+lastMouseX=event.clientX;
+lastMouseY=event.clientY;
+if(started&&!xrSession&&canvas.requestPointerLock&&document.pointerLockElement!==canvas){
+const request=canvas.requestPointerLock();
+if(request&&request.catch)request.catch(()=>{});
+}
+});
+window.addEventListener('pointerup',()=>dragging=false);
+window.addEventListener('pointermove',event=>{
+if(xrSession)return;
+if(document.pointerLockElement===canvas){
+player.yaw-=event.movementX*.002;
+pitch-=event.movementY*.002;
+}else if(dragging){
+player.yaw-=(event.clientX-lastMouseX)*.004;
+pitch-=(event.clientY-lastMouseY)*.004;
+lastMouseX=event.clientX;
+lastMouseY=event.clientY;
+}
+pitch=clamp(pitch,-1.2,1.2);
+});
+window.addEventListener('keydown',event=>{
+keys.add(event.code);
+if(event.code==='KeyM'&&masterGain){
+muted=!muted;
+masterGain.gain.setTargetAtTime(muted?0:.18,audioContext.currentTime,.08);
+}
+if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(event.code))event.preventDefault();
+});
+window.addEventListener('keyup',event=>keys.delete(event.code));
+window.addEventListener('blur',()=>keys.clear());
+gl.enable(gl.DEPTH_TEST);
+gl.depthFunc(gl.LEQUAL);
+gl.disable(gl.CULL_FACE);
+gl.clearColor(.015,.02,.035,1);
+gl.clearDepth(1);
+async function checkVR(){
+if(!navigator.xr){
+vrButton.disabled=true;
+vrButton.textContent='WebXR non disponibile';
+statusBox.textContent='Puoi comunque esplorare la casa dal desktop.';
+return;
+}
+try{
+const supported=await navigator.xr.isSessionSupported('immersive-vr');
+vrButton.disabled=!supported;
+vrButton.textContent=supported?'Entra in VR':'VR non disponibile';
+if(!supported)statusBox.textContent='Collega un visore WebXR per entrare in realtà virtuale.';
+}catch{
+vrButton.disabled=true;
+vrButton.textContent='VR non disponibile';
+statusBox.textContent='Apri la pagina con HTTPS o localhost per usare WebXR.';
+}
+}
+checkVR();
+updateScene(0);
+requestAnimationFrame(desktopFrame);
+})();
+</script>
+</body>
+</html>
