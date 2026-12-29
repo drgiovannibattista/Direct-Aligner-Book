@@ -18,7 +18,17 @@ jobs:
         with:
           node-version: 22
       - name: Extract inline JavaScript
-        run: >-
-          python3 -c 'from pathlib import Path; import re; html=Path("casa-stregata-vr.html").read_text(); scripts=re.findall(r"<script>(.*?)</script>", html, re.S); assert scripts, "No inline script found"; Path("/tmp/casa-stregata-vr.js").write_text("\n".join(scripts))'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for name in ("casa-stregata-vr.html", "casa-stregata-iphone.html"):
+              html = Path(name).read_text()
+              scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+              assert scripts, f"No inline script found in {name}"
+              Path(f"/tmp/{Path(name).stem}.js").write_text("\n".join(scripts))
+          PY
       - name: Validate JavaScript syntax
-        run: node --check /tmp/casa-stregata-vr.js
+        run: |
+          node --check /tmp/casa-stregata-vr.js
+          node --check /tmp/casa-stregata-iphone.js
